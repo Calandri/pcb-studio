@@ -29,6 +29,7 @@ import { portaCorrezioni, rameCheEntra, rameRifiutato, SCHEDA_RISALVATA, seAncor
 import { leggiViaTolta, senzaLaViaIncollata } from "@/lib/spinta/rame-locale";
 import { conLaPartenzaDeiFile, leggiRame, verificaRame, type EsitoDelRame } from "@/lib/spinta/verifica";
 import { correggiVieIncollate, leggiRichiestaVieIncollate, puoCorreggereVieIncollate } from "@/lib/vie-incollate";
+import { leggiRichiestaVieImportate, puoSpostareVieImportate, rispostaDelleVieImportate, spostaVieImportate } from "@/lib/vie-importate";
 import {
   getCompileCache,
   getCompileMeta,
@@ -154,6 +155,31 @@ export async function POST(req: Request): Promise<Response> {
       counts: esito.counts,
       ...conAvviso(esito.avviso),
     });
+  }
+
+  /*
+   * THE VIAS AN IMPORT WROTE, moved a little (see lib/vie-importate.ts): `imported_vias`
+   * with `move` [{net, from, to}], by the browser session or by an agent with the
+   * personal token of who OWNS the project, the same rule as the pasted vias. Only
+   * a move: never one taken out or added, never another size or other layers. The
+   * traces that end on the via follow it, on every layer, and the move goes through
+   * the checks of a drag in the viewer and of a save (verificaRame). All or nothing,
+   * logged with who and what, before and after; it does not compile.
+   */
+  if (body.action === "imported_vias") {
+    // the project named, never the fallback "default" of the other actions: this one writes copper
+    if (typeof body.projectId !== "string" || body.projectId.length === 0 || body.projectId.length > 120) {
+      return Response.json({ error: "manca il progetto (projectId)" }, { status: 400 });
+    }
+    const viewer = bearer ? await resolveApiToken(bearer) : await currentViewer();
+    if (!viewer || !(await puoSpostareVieImportate(projectId, viewer, Boolean(bearer)))) {
+      return Response.json({ error: "forbidden" }, { status: 403 });
+    }
+    const richiesta = leggiRichiestaVieImportate(body);
+    if (typeof richiesta === "string") return Response.json({ error: richiesta }, { status: 400 });
+    const esito = await spostaVieImportate(projectId, `${viewer.email}${bearer ? " (token)" : ""}`, richiesta);
+    if (!esito.ok) return Response.json({ error: esito.error }, { status: esito.status });
+    return Response.json(rispostaDelleVieImportate(esito));
   }
 
   /*

@@ -10,6 +10,7 @@ import { campiDelleRegole, campiDelloStackup } from "@/lib/design-rules";
 import { DESCRIZIONE_MASCHERA } from "@/lib/solder-mask";
 import { DESCRIZIONE_FLEX, ESEMPIO_FLEX } from "@/lib/flex";
 import { correggiVieIncollate, leggiRichiestaVieIncollate, MAX_VIE_INCOLLATE, puoCorreggereVieIncollate } from "@/lib/vie-incollate";
+import { leggiRichiestaVieImportate, MAX_SPOSTAMENTO_MM, MAX_VIE_IMPORTATE, puoSpostareVieImportate, rispostaDelleVieImportate, spostaVieImportate } from "@/lib/vie-importate";
 import { rilasciaPezzi } from "@/lib/manual-edits-store";
 import { getAgentKeys } from "@/lib/llm-keys";
 import { listUserOrganizations } from "@/lib/org-store";
@@ -666,6 +667,49 @@ function buildHandler(viewer: Viewer) {
           ...(esito.avviso ? { avviso: esito.avviso } : {}),
           note: "manual-edits.json aggiornato: compila per vedere la scheda",
         });
+      },
+    );
+
+    server.tool(
+      "move_imported_vias",
+      "Sposta di poco le VIE IMPORTATE da un altro CAD (i punti con via delle voci pcb_routes di manual-edits.json marcate importato), " +
+        "e nient'altro: mai toglierle o aggiungerne, mai cambiarne misura o strati, mai una via incollata, una via dei file o una disegnata a mano. " +
+        "Usalo SOLO quando l'utente lo chiede esplicitamente per quelle vie, per correggere una distanza stretta. " +
+        "Solo col token di chi possiede il progetto. move: [{net, from: {x, y}, to: {x, y}}] le vie da spostare, nominate dalla rete e dal posto dove stanno, " +
+        `al posto nuovo: al massimo ${MAX_VIE_IMPORTATE} vie, al massimo ${MAX_SPOSTAMENTO_MM} mm ciascuna, sulla griglia di 0.001 mm. ` +
+        "Le piste che arrivano sulla via la seguono su ogni strato come nel trascinamento del visore: il tratto che arriva alla via e' ridisegnato con al piu' due gambe " +
+        "(la prima nella sua direzione, la seconda a 45 gradi, quindi puo' comparire un piccolo gomito), stesse larghezze, mai staccato. " +
+        "Rifiuta la mossa, e dice perche', se una pista che ci arriva e' rame dei file, un arco, ha il tratto che arriva alla via non a 0, 45 o 90 gradi, " +
+        "o passa sulla via senza un suo vertice. " +
+        "Passa dalla scheda salvata e dalle regole del progetto: distanze da piste, vie, piazzole, fori, bordo, zone flessibili e apertura della maschera delle piazzole " +
+        "(una distanza gia' rotta che resta rotta, anche se migliora, fa rifiutare la mossa: solo chiusa del tutto passa). Le colate non sono misurate. " +
+        "Tutto o niente: una via che non c'e', ce n'e' piu' di una nello stesso posto, e' bloccata o rompe una distanza non scrive nulla e dice quale via, contro cosa e di quanto. " +
+        "Richiede una scheda compilata. Non compila: dopo, compile per vedere la scheda aggiornata (e le colate vanno rifatte).",
+      {
+        projectId: z.string().min(1).max(120),
+        move: z
+          .array(
+            z
+              .object({
+                net: z.string().min(1).max(200),
+                from: z.object({ x: z.number().finite(), y: z.number().finite() }).strict(),
+                to: z.object({ x: z.number().finite(), y: z.number().finite() }).strict(),
+              })
+              .strict(),
+          )
+          .min(1)
+          .max(MAX_VIE_IMPORTATE)
+          .describe("le vie importate da spostare"),
+      },
+      async ({ projectId, move }) => {
+        if (!(await puoSpostareVieImportate(projectId, viewer, true))) {
+          return fail("solo chi possiede il progetto puo' spostare le vie importate col token");
+        }
+        const richiesta = leggiRichiestaVieImportate({ move });
+        if (typeof richiesta === "string") return fail(richiesta);
+        const esito = await spostaVieImportate(projectId, `${viewer.email} (mcp)`, richiesta);
+        if (!esito.ok) return fail(esito.error);
+        return text({ ...rispostaDelleVieImportate(esito), note: "manual-edits.json aggiornato: compila per vedere la scheda" });
       },
     );
 

@@ -52,13 +52,15 @@ export interface RichiestaVieIncollate {
   sposta: SpostamentoDiVia[];
 }
 
-const posto = (v: unknown): { x: number; y: number } | null => {
+/** a place read from a request: two finite numbers on the scale of a board, to the four decimals the file keeps */
+export const posto = (v: unknown): { x: number; y: number } | null => {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
   const q = v as Record<string, unknown>;
   for (const c of [q.x, q.y]) if (typeof c !== "number" || !Number.isFinite(c) || Math.abs(c) > ROUTE_LIMITS.maxCoordMm) return null;
   return { x: round4(q.x as number), y: round4(q.y as number) };
 };
-const rete = (v: unknown): string | null => (typeof v === "string" && v.length <= 200 && RETE_SCRIVIBILE.test(v) ? v : null);
+/** a net by its name, as a request writes it */
+export const rete = (v: unknown): string | null => (typeof v === "string" && v.length <= 200 && RETE_SCRIVIBILE.test(v) ? v : null);
 
 /**
  * The request, checked: `unpaste` [{net, x, y}] and `movePastedVias`

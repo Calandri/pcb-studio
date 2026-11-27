@@ -332,7 +332,7 @@ export function trattiStorti(route: ManualRoute, dati?: ReadonlySet<string>): st
 }
 
 /** the checks of the DRC that measure a distance between copper, holes and the edge; the pours are apart (see verificaRame) */
-const REGOLE_DI_DISTANZA = new Set(["pad_clearance", "trace_pad_clearance", "trace_trace_clearance", "board_edge_clearance", "hole_to_hole"]);
+export const REGOLE_DI_DISTANZA: ReadonlySet<string> = new Set(["pad_clearance", "trace_pad_clearance", "trace_trace_clearance", "board_edge_clearance", "hole_to_hole"]);
 /**
  * And for a save that pastes a via, the strip of mask between its ring and
  * the opening of a pad (drc.ts, "pad_opening_clearance"): a stitching via
@@ -367,17 +367,22 @@ function distanzeRotte(violazioni: DrcViolation[], regole: ReadonlySet<string> =
   return out;
 }
 
-/** the first distance broken after that was not broken before, in the words of the DRC; null when there is none */
-function distanzaNuova(prima: DrcViolation[], dopo: DrcViolation[], regole: ReadonlySet<string> = REGOLE_DI_DISTANZA): string | null {
+/** the first distance broken after that was not broken before, as the DRC says it (its message, its points); null when there is none */
+function distanzaNuova(prima: DrcViolation[], dopo: DrcViolation[], regole: ReadonlySet<string> = REGOLE_DI_DISTANZA): DrcViolation | null {
   const eraRotto = distanzeRotte(prima, regole);
   for (const [regola, ora] of distanzeRotte(dopo, regole)) {
     const era = eraRotto.get(regola);
-    if (!era || ora.quante > era.quante) return ora.esempi[0].message;
+    if (!era) return ora.esempi[0];
+    if (ora.quante > era.quante) {
+      // more of them than before: the one named is a new one when the points can tell, else the first
+      const nuova = era.punti && ora.punti ? ora.esempi.find((v) => (v.points ?? []).some((p) => !era.punti!.has(`${Math.round(p.x * 1000)},${Math.round(p.y * 1000)},${p.layer ?? ""}`))) : undefined;
+      return nuova ?? ora.esempi[0];
+    }
     if (!ora.punti || !era.punti) continue;
     // as many as before, but elsewhere: the copper stopped breaking one distance and broke another
     for (const v of ora.esempi) {
       for (const p of v.points ?? []) {
-        if (!era.punti.has(`${Math.round(p.x * 1000)},${Math.round(p.y * 1000)},${p.layer ?? ""}`)) return v.message;
+        if (!era.punti.has(`${Math.round(p.x * 1000)},${Math.round(p.y * 1000)},${p.layer ?? ""}`)) return v;
       }
     }
   }
@@ -386,8 +391,11 @@ function distanzaNuova(prima: DrcViolation[], dopo: DrcViolation[], regole: Read
 
 export type EsitoDelRame =
   | { ok: true }
-  /** `cambiata`: the copper the gesture started from is not on the saved board, which is not the one the person was looking at */
-  | { ok: false; motivo: string; cambiata?: true };
+  /**
+   * `cambiata`: the copper the gesture started from is not on the saved board, which is not the one the person was looking at.
+   * `violazione`: for a refusal on a distance, the DRC violation itself (what it says and where), for whoever has to tell which copper it is.
+   */
+  | { ok: false; motivo: string; cambiata?: true; violazione?: DrcViolation };
 
 /**
  * Whether the copper of a save is good for the saved board.
@@ -434,6 +442,8 @@ export function verificaRame(args: {
   rame: CopperPatch;
   /** the file as the save leaves it, when it replaces the whole file; absent, `correnti` with `rame` written into it */
   finale?: ManualEdits;
+  /** the checks of the DRC whose new violations refuse the save; absent: the distances (and, for a pasted via, the strip of mask: see REGOLE_DI_UNA_VIA_INCOLLATA) */
+  guardate?: ReadonlySet<string>;
 }): EsitoDelRame {
   const { circuitJson, regole, correnti, rame, finale } = args;
   for (const route of rame.routes) {
@@ -474,12 +484,12 @@ export function verificaRame(args: {
   const vie = { viaDiameter: regole.minViaDiameterMm, viaHoleDiameter: regole.minViaHoleMm };
   const dopo = applyManualRoutes({ circuitJson, routes: lasciato.pcb_routes, vias: lasciato.pcb_vias, ...vie });
   const rotteDopo = runDrcChecks(dopo.circuitJson as never, regole);
-  const guardate = entrate.vias.some((v) => v.aggiunta) ? REGOLE_DI_UNA_VIA_INCOLLATA : REGOLE_DI_DISTANZA;
+  const guardate = args.guardate ?? (entrate.vias.some((v) => v.aggiunta) ? REGOLE_DI_UNA_VIA_INCOLLATA : REGOLE_DI_DISTANZA);
   // nothing broken at all: no need to know how the board stood before
   if (distanzeRotte(rotteDopo, guardate).size === 0) return { ok: true };
   const prima = applyManualRoutes({ circuitJson, routes: correnti.pcb_routes, vias: correnti.pcb_vias, ...vie });
   const nuova = distanzaNuova(runDrcChecks(prima.circuitJson as never, regole), rotteDopo, guardate);
-  return nuova ? { ok: false, motivo: `il rame viola una distanza che prima era rispettata: ${nuova}` } : { ok: true };
+  return nuova ? { ok: false, motivo: `il rame viola una distanza che prima era rispettata: ${nuova.message}`, violazione: nuova } : { ok: true };
 }
 
 /**
